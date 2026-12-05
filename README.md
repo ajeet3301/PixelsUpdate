@@ -1,62 +1,49 @@
-# PixelsUpdate — Daily Telegram Morning Briefing Bot
+# PixelsUpdate — Serverless Telegram Morning Briefing Bot (GitHub Actions + Gist)
 
-A lightweight, 100% free daily Telegram Morning Briefing Bot in Python, hosted on Vercel (Hobby plan). It fetches tech news, AI papers, weather/AQI, and Greater Noida & Delhi NCR hackathons/opportunities, summarizes them with Groq's free models, learns from 👍/👎 feedback, and reminds you before saved deadlines.
+A lightweight, 100% free Telegram Morning Briefing Bot in Python that needs **no server** and **no database**. It runs entirely on **GitHub Actions** and stores state for up to 3 users in a single private **GitHub Gist**.
 
-## Features
-- **Free Data Sources**: Google News India Tech RSS, Hacker News (points & comments), Hugging Face Daily Papers, local Google News RSS search (last 7 days), Unstop Hackathons, Devfolio Hackathons, and Open-Meteo Weather + US AQI for Greater Noida.
-- **Seen Memory & Pre-Ranking**: Deduplicates by URL and near-identical titles, skips stories sent in the last 14 days (`seen:{chat_id}:{sha1(url)}`), and pre-ranks candidates by recency, HN points, interest match, learned feedback weights, and upcoming deadlines.
-- **Free AI Summarisation**: Groq `llama-3.3-70b-versatile` with automatic fallback to `llama-3.1-8b-instant` on 429/5xx, plus raw-link fallback. The model references items by ID only; URLs are re-attached in code.
-- **Interactive Feedback & Deadline Reminders**: Inline keyboard (`👍`, `👎`, `💾`) updates `profile.weights` and `saved:{chat_id}`. The daily cron reminds you 3 days and 1 day before saved deadlines.
-- **Telegram Commands**:
-  - `/start`, `/profile` — Greet and show saved profile
-  - `/setname <name>` · `/interests <a, b, c>` · `/location <text>` · `/tone <concise|detailed>`
-  - `/pause` · `/resume`
-  - `/brief` — Send today's briefing now
-  - `/save <n>` · `/saved` · `/unsave <n>`
-  - `/status` — Show per-source health and Groq status
+## Architecture
+- **Daily Briefing (`daily_brief.yml`)**: Runs once a day at `50 1 * * *` UTC (~7:20 AM IST; GitHub scheduled runs often start 5–30 minutes late) and sends personalised briefings to all active users whose mode is `morning` or `both`.
+- **Listener (`listener.yml`)**: Runs every 5 minutes (`*/5 * * * *`), long-polls Telegram `getUpdates` for ~270 seconds with `concurrency: { group: listener, cancel-in-progress: false }` so runs never overlap.
+- **State Store (`src/state.py`)**: Reads/merges/writes `users.json` in one private GitHub Gist via the REST API (with `env` fallback if unreachable).
+- **Commands**: `/start`, `/profile`, `/name`, `/place`, `/interests`, `/tone`, `/mode <morning|ondemand|both>`, `/pause`, `/resume`, `/today` (also persistent **"📰 Today's update"** button with 6-hour caching), `/status`.
 
-## Local Setup
+## Setup Guide
 
-1. Create a virtual environment and install dependencies:
-   ```bash
-   python -m venv .venv
-   # Windows PowerShell:
-   .\.venv\Scripts\Activate.ps1
-   # macOS/Linux:
-   source .venv/bin/activate
+1. **Create a Telegram Bot with BotFather**:
+   - Message `@BotFather` on Telegram → `/newbot` → copy your `TELEGRAM_BOT_TOKEN`.
+   - Send `/start` to your bot and get your `TELEGRAM_CHAT_ID` (fallback user ID).
 
-   pip install -r requirements.txt
-   ```
+2. **Create a Private (Secret) GitHub Gist**:
+   - Go to https://gist.github.com/
+   - Filename: `users.json`
+   - Content: `{}`
+   - Click **Create secret gist** and copy the Gist ID from the URL (`GIST_ID`).
 
-2. Copy `.env.example` to `.env` and fill in your keys (optional for `--dry-run`):
-   ```bash
-   cp .env.example .env
-   ```
+3. **Create a GitHub Personal Access Token (PAT)**:
+   - Go to GitHub **Settings → Developer settings → Personal access tokens → Tokens (classic)** (or fine-grained with Gist read/write).
+   - Enable the **`gist`** scope and copy the token (`GIST_TOKEN`).
 
-3. Test locally without Redis or Telegram:
-   ```bash
-   python main.py --dry-run
-   ```
+4. **Make the Repo Public & Add Repository Secrets**:
+   - Make your GitHub repository **Public** for unlimited free GitHub Actions minutes.
+   - Under **Settings → Secrets and variables → Actions**, add:
+     - `TELEGRAM_BOT_TOKEN`
+     - `TELEGRAM_CHAT_ID`
+     - `GROQ_API_KEY` (free from https://console.groq.com/keys)
+     - `GIST_ID`
+     - `GIST_TOKEN`
+     - Optional: `INVITE_CODE`, `MAX_USERS` (default `3`), `DEFAULT_NAME`, `DEFAULT_PLACE`, `DEFAULT_INTERESTS`
 
-## Deploy to Vercel (Free Hobby Plan)
+5. **Enable Workflows**:
+   - Go to the **Actions** tab in your GitHub repo and enable workflows.
+   - Trigger **Daily Morning Briefing** or **Telegram Bot Listener** manually via `workflow_dispatch` to test.
 
-1. Install the Vercel CLI and deploy:
-   ```bash
-   npm i -g vercel
-   vercel
-   ```
-2. Add all environment variables from `.env.example` in the Vercel Dashboard (**Project Settings → Environment Variables**).
-3. Redeploy to production:
-   ```bash
-   vercel --prod
-   ```
-4. Register the Telegram webhook (one-time command). Note that the webhook must allow both `"message"` and `"callback_query"` updates (both are included by default in Telegram's `allowed_updates` if omitted, or you can pass `allowed_updates=["message","callback_query"]` explicitly):
-   ```bash
-   curl "https://api.telegram.org/bot<TOKEN>/setWebhook?url=https://<your-app>.vercel.app/api/webhook&secret_token=<TELEGRAM_WEBHOOK_SECRET>"
-   ```
-5. Test the live cron endpoint in dry-run mode:
-   ```bash
-   curl -H "Authorization: Bearer <CRON_SECRET>" "https://<your-app>.vercel.app/api/cron?dry_run=1"
-   ```
+> **Important GitHub Note:** GitHub automatically pauses scheduled (`cron`) workflows in repositories after about **60 days** without repository activity. Push a small commit (or re-enable in the Actions tab) to wake them up.
 
-> **Note on Vercel Hobby Cron Timing:** `vercel.json` schedules `/api/cron` at `0 2 * * *` (02:00 UTC = 7:30 AM IST). On Vercel's free Hobby plan, cron jobs are daily-only and may fire anywhere within that hour (02:00–02:59 UTC / 7:30–8:29 AM IST).
+## Local Testing
+```bash
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1   # or: source .venv/bin/activate
+pip install -r requirements.txt
+python main.py --dry-run
+```

@@ -63,13 +63,6 @@ def _parse_iso_date(raw: Any) -> str | None:
         return match.group(1) if match else None
 
 
-def _is_ncr_or_online(mode: str, location_text: str) -> bool:
-    combined = f"{mode} {location_text}".lower()
-    if "online" in combined or "hybrid" in combined or "virtual" in combined:
-        return True
-    return any(city in combined for city in NCR_KEYWORDS)
-
-
 def fetch_google_news_tech(timeout: int = 8) -> tuple[list[dict[str, Any]], bool]:
     """Fetch top technology headlines from Google News India RSS."""
     try:
@@ -132,7 +125,7 @@ def _fetch_hn_item(item_id: int, timeout: int = 8) -> dict[str, Any] | None:
 
 
 def fetch_hacker_news(limit: int = 15, timeout: int = 8) -> tuple[list[dict[str, Any]], bool]:
-    """Fetch top stories from Hacker News Firebase API, keeping points and comments."""
+    """Fetch top stories from Hacker News Firebase API, keeping points."""
     try:
         resp = requests.get(
             HN_TOP_STORIES_URL,
@@ -192,15 +185,13 @@ def fetch_hf_daily_papers(limit: int = 10, timeout: int = 8) -> tuple[list[dict[
         return [], False
 
 
-def build_local_query(location: str, interests: list[str]) -> str:
-    """Build a Google News search query from the user's saved location and interests."""
-    loc_clean = (location or "").strip()
-    if not loc_clean or loc_clean.lower() == "greater noida, delhi ncr":
-        location_clause = '("Greater Noida" OR "Noida" OR "Delhi NCR")'
+def build_local_query(place: str, interests: list[str]) -> str:
+    """Build a Google News search query from the user's place and interests."""
+    place_clean = (place or "Greater Noida").strip()
+    if "delhi" in place_clean.lower() and "ncr" in place_clean.lower():
+        location_clause = f'("{place_clean}")'
     else:
-        parts = [p.strip() for p in re.split(r"[,&/]+", loc_clean) if p.strip()]
-        quoted_parts = [f'"{p}"' for p in parts[:4]]
-        location_clause = f"({' OR '.join(quoted_parts)})" if quoted_parts else '("Delhi NCR")'
+        location_clause = f'("{place_clean}" OR "Delhi NCR")'
 
     extra_terms = [
         f'"{i.strip()}"' if " " in i.strip() else i.strip()
@@ -215,17 +206,16 @@ def build_local_query(location: str, interests: list[str]) -> str:
     return f"{location_clause} AND {topic_clause}"
 
 
-def fetch_local_opportunities(
-    location: str,
+def fetch_local_news(
+    place: str,
     interests: list[str],
     timeout: int = 8,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Fetch local tech events and opportunities from Google News RSS (last 7 days)."""
     try:
-        query = build_local_query(location, interests)
-        encoded_query = quote_plus(query)
+        query = build_local_query(place, interests)
         rss_url = (
-            f"https://news.google.com/rss/search?q={encoded_query}"
+            f"https://news.google.com/rss/search?q={quote_plus(query)}"
             "&hl=en-IN&gl=IN&ceid=IN:en"
         )
         resp = requests.get(
@@ -271,8 +261,7 @@ def fetch_unstop_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], boo
             timeout=timeout,
         )
         resp.raise_for_status()
-        payload = resp.json()
-        rows = payload.get("data", {}).get("data")
+        rows = resp.json().get("data", {}).get("data")
         if not isinstance(rows, list):
             return [], False
 
@@ -292,25 +281,19 @@ def fetch_unstop_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], boo
             if isinstance(row.get("organisation"), dict):
                 org_name = str(row["organisation"].get("name") or "").strip()
 
-            location_text = f"{title} {org_name}"
-            if not _is_ncr_or_online(mode, location_text):
-                continue
-
             deadline = _parse_iso_date(row.get("end_date"))
             prizes = row.get("prizes")
-            prize_note = ""
-            if isinstance(prizes, list) and prizes:
-                first_prize = prizes[0]
-                if isinstance(first_prize, dict) and first_prize.get("cash"):
-                    prize_note = f"Prize: {first_prize['cash']}"
+            prize = ""
+            if isinstance(prizes, list) and prizes and isinstance(prizes[0], dict) and prizes[0].get("cash"):
+                prize = str(prizes[0]["cash"])
 
-            snippet_parts = [f"Mode: {mode}"]
+            parts = [f"Mode: {mode}"]
             if deadline:
-                snippet_parts.append(f"Deadline: {deadline}")
+                parts.append(f"Deadline: {deadline}")
             if org_name:
-                snippet_parts.append(f"By {org_name}")
-            if prize_note:
-                snippet_parts.append(prize_note)
+                parts.append(f"By {org_name}")
+            if prize:
+                parts.append(f"Prize: {prize}")
 
             items.append(
                 {
@@ -320,7 +303,9 @@ def fetch_unstop_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], boo
                     "published": str(row.get("updated_at") or ""),
                     "deadline": deadline,
                     "mode": mode,
-                    "snippet": " · ".join(snippet_parts),
+                    "prize": prize,
+                    "location_text": f"{title} {org_name}".lower(),
+                    "snippet": " · ".join(parts),
                 }
             )
         return items, True
@@ -333,13 +318,12 @@ def fetch_devfolio_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], b
     try:
         resp = requests.post(
             DEVFOLIO_SEARCH_URL,
-            headers={**{"User-Agent": USER_AGENT}, "Accept": "application/json"},
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             json={"type": "application_open", "from": 0, "size": 25},
             timeout=timeout,
         )
         resp.raise_for_status()
-        payload = resp.json()
-        hits = payload.get("hits", {}).get("hits")
+        hits = resp.json().get("hits", {}).get("hits")
         if not isinstance(hits, list):
             return [], False
 
@@ -357,17 +341,13 @@ def fetch_devfolio_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], b
             city = str(src.get("city") or "").strip()
             state = str(src.get("state") or "").strip()
             mode = "online" if is_online else (city or "offline")
-            location_text = f"{city} {state}"
-
-            if not _is_ncr_or_online(mode, location_text):
-                continue
-
             deadline = _parse_iso_date(src.get("ends_at") or src.get("starts_at"))
-            snippet_parts = [f"Mode: {mode}"]
+
+            parts = [f"Mode: {mode}"]
             if city and not is_online:
-                snippet_parts.append(f"Location: {city}")
+                parts.append(f"Location: {city}")
             if deadline:
-                snippet_parts.append(f"Ends: {deadline}")
+                parts.append(f"Ends: {deadline}")
 
             items.append(
                 {
@@ -377,7 +357,9 @@ def fetch_devfolio_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], b
                     "published": str(src.get("starts_at") or ""),
                     "deadline": deadline,
                     "mode": mode,
-                    "snippet": " · ".join(snippet_parts),
+                    "prize": "",
+                    "location_text": f"{city} {state}".lower(),
+                    "snippet": " · ".join(parts),
                 }
             )
         return items, True
@@ -385,40 +367,46 @@ def fetch_devfolio_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], b
         return [], False
 
 
-def fetch_all_sources(
-    profile: dict[str, Any],
-    timeout: int = 8,
-) -> dict[str, Any]:
-    """Concurrently fetch all tech, local, and hackathon sources with per-source status."""
-    location = str(profile.get("location", "Greater Noida, Delhi NCR"))
-    interests = list(profile.get("interests", ["tech", "AI", "hackathons", "internships"]))
+def filter_hackathons_for_place(items: list[dict[str, Any]], place: str) -> list[dict[str, Any]]:
+    """Keep online/hybrid hackathons plus ones near user's place or Delhi NCR."""
+    place_tokens = [p.strip().lower() for p in re.split(r"[,&/]+", place or "") if p.strip()]
+    allowed_cities = set(NCR_KEYWORDS) | set(place_tokens)
+    kept: list[dict[str, Any]] = []
+    for item in items:
+        mode = str(item.get("mode", "")).lower()
+        loc_text = str(item.get("location_text", "")).lower()
+        combined = f"{mode} {loc_text}"
+        if any(tag in combined for tag in ("online", "hybrid", "virtual")):
+            kept.append(item)
+            continue
+        if any(city in combined for city in allowed_cities):
+            kept.append(item)
+    return kept
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+
+def fetch_shared_sources(timeout: int = 8) -> dict[str, Any]:
+    """Fetch shared tech news and hackathons once per run concurrently."""
+    with ThreadPoolExecutor(max_workers=5) as pool:
         f_gnews = pool.submit(fetch_google_news_tech, timeout)
         f_hn = pool.submit(fetch_hacker_news, 15, timeout)
         f_hf = pool.submit(fetch_hf_daily_papers, 10, timeout)
-        f_local = pool.submit(fetch_local_opportunities, location, interests, timeout)
         f_unstop = pool.submit(fetch_unstop_hackathons, timeout)
         f_devfolio = pool.submit(fetch_devfolio_hackathons, timeout)
 
         gnews_items, gnews_ok = f_gnews.result()
         hn_items, hn_ok = f_hn.result()
         hf_items, hf_ok = f_hf.result()
-        local_items, local_ok = f_local.result()
         unstop_items, unstop_ok = f_unstop.result()
         devfolio_items, devfolio_ok = f_devfolio.result()
 
-    source_status = {
-        "google_news_tech": gnews_ok,
-        "hacker_news": hn_ok,
-        "huggingface_papers": hf_ok,
-        "google_news_local": local_ok,
-        "unstop": unstop_ok,
-        "devfolio": devfolio_ok,
-    }
-
     return {
         "tech": gnews_items + hn_items + hf_items,
-        "local": unstop_items + devfolio_items + local_items,
-        "source_status": source_status,
+        "hackathons": unstop_items + devfolio_items,
+        "source_status": {
+            "google_news_tech": gnews_ok,
+            "hacker_news": hn_ok,
+            "huggingface_papers": hf_ok,
+            "unstop": unstop_ok,
+            "devfolio": devfolio_ok,
+        },
     }

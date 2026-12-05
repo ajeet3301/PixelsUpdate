@@ -8,30 +8,15 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
-TOPIC_KEYWORDS = [
-    "ai",
-    "llm",
-    "machine learning",
-    "hackathon",
-    "internship",
-    "web3",
-    "python",
-    "cloud",
-    "security",
-    "open source",
-    "startup",
-    "developer",
-]
 
-
-def make_url_hash(url: str) -> str:
-    """Return full SHA-1 hex digest of a normalized URL."""
-    return hashlib.sha1(url.strip().encode("utf-8")).hexdigest()
+def make_seen_key(url: str) -> str:
+    """Return first 12 hex chars of SHA-1(url) for seen-memory storage."""
+    return hashlib.sha1(url.strip().encode("utf-8")).hexdigest()[:12]
 
 
 def make_item_id(url: str) -> str:
-    """Return first 10 hex chars of SHA-1(url) so Telegram callback_data stays <64 bytes."""
-    return make_url_hash(url)[:10]
+    """Return first 10 hex chars of SHA-1(url) for LLM ID referencing."""
+    return hashlib.sha1(url.strip().encode("utf-8")).hexdigest()[:10]
 
 
 def _normalize_title(title: str) -> str:
@@ -92,36 +77,15 @@ def _parse_datetime(raw: str) -> datetime | None:
         return None
 
 
-def extract_tags(item: dict[str, Any], interests: list[str]) -> list[str]:
-    """Tag an item with its source and matched interest/topic keywords."""
-    text = f"{item.get('title', '')} {item.get('snippet', '')} {item.get('mode', '')}".lower()
-    tags: list[str] = []
-
-    source = str(item.get("source", "")).strip().lower()
-    if source:
-        tags.append(source.replace(" ", "_"))
-
-    for kw in list(interests) + TOPIC_KEYWORDS:
-        cleaned = kw.strip().lower()
-        if not cleaned or cleaned in tags:
-            continue
-        pattern = rf"\b{re.escape(cleaned)}\b" if len(cleaned) <= 3 else re.escape(cleaned)
-        if re.search(pattern, text):
-            tags.append(cleaned)
-
-    return tags[:8]
-
-
 def score_item(
     item: dict[str, Any],
-    profile: dict[str, Any],
+    interests: list[str],
     is_local: bool = False,
 ) -> float:
-    """Compute a pre-LLM ranking score from recency, HN points, interests, weights, and deadlines."""
+    """Pre-rank by recency, HN points, interest match, and upcoming deadlines."""
     score = 0.0
     now = datetime.now(timezone.utc)
 
-    # Recency boost
     pub_dt = _parse_datetime(str(item.get("published", "")))
     if pub_dt:
         age_hours = max(0.0, (now - pub_dt).total_seconds() / 3600.0)
@@ -132,28 +96,19 @@ def score_item(
         elif age_hours <= 168:
             score += 1.0
 
-    # Hacker News engagement
     points = int(item.get("points") or 0)
-    comments = int(item.get("comments") or 0)
     if points > 0:
         score += min(points / 40.0, 6.0)
-    if comments > 0:
-        score += min(comments / 50.0, 2.0)
 
-    # Interest match
-    interests = [i.strip().lower() for i in profile.get("interests", []) if i.strip()]
-    tags = item.get("tags") or extract_tags(item, interests)
-    for interest in interests:
-        if interest in tags:
+    text = f"{item.get('title', '')} {item.get('snippet', '')}".lower()
+    for kw in interests:
+        cleaned = kw.strip().lower()
+        if not cleaned:
+            continue
+        pattern = rf"\b{re.escape(cleaned)}\b" if len(cleaned) <= 3 else re.escape(cleaned)
+        if re.search(pattern, text):
             score += 2.5
 
-    # Learned user feedback weights
-    weights = profile.get("weights") or {}
-    if isinstance(weights, dict):
-        for tag in tags:
-            score += float(weights.get(tag, 0)) * 1.5
-
-    # Upcoming deadline boost (especially for hackathons/local opportunities)
     deadline_str = item.get("deadline")
     if deadline_str:
         dl_dt = _parse_datetime(str(deadline_str))
@@ -170,35 +125,34 @@ def score_item(
 
 
 def prepare_candidates(
-    raw_data: dict[str, list[dict[str, Any]]],
-    profile: dict[str, Any],
-    seen_hashes: set[str] | None = None,
+    tech_items: list[dict[str, Any]],
+    local_items: list[dict[str, Any]],
+    user: dict[str, Any],
     max_tech: int = 15,
     max_local: int = 10,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Deduplicate, filter seen items, tag, score, and select top ~25 items for Groq."""
-    seen = seen_hashes or set()
-    interests = list(profile.get("interests", ["tech", "AI", "hackathons", "internships"]))
+    """Deduplicate, drop seen items, score, and cap to top ~25 items for Groq."""
+    seen_map = user.get("seen") or {}
+    interests = list(user.get("interests") or ["tech", "AI", "hackathons", "internships"])
 
-    def _process_bucket(items: list[dict[str, Any]], is_local: bool, limit: int) -> list[dict[str, Any]]:
+    def _process(items: list[dict[str, Any]], is_local: bool, limit: int) -> list[dict[str, Any]]:
         deduped = deduplicate_items(items)
         filtered: list[dict[str, Any]] = []
         for item in deduped:
             url = str(item["url"]).strip()
-            url_hash = make_url_hash(url)
-            if url_hash in seen:
+            skey = make_seen_key(url)
+            if skey in seen_map:
                 continue
             enriched = dict(item)
             enriched["id"] = make_item_id(url)
-            enriched["url_hash"] = url_hash
-            enriched["tags"] = extract_tags(enriched, interests)
-            enriched["_score"] = score_item(enriched, profile, is_local=is_local)
+            enriched["seen_key"] = skey
+            enriched["_score"] = score_item(enriched, interests, is_local=is_local)
             filtered.append(enriched)
 
         filtered.sort(key=lambda x: x["_score"], reverse=True)
         return filtered[:limit]
 
     return {
-        "tech": _process_bucket(raw_data.get("tech", []), is_local=False, limit=max_tech),
-        "local": _process_bucket(raw_data.get("local", []), is_local=True, limit=max_local),
+        "tech": _process(tech_items, is_local=False, limit=max_tech),
+        "local": _process(local_items, is_local=True, limit=max_local),
     }

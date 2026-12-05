@@ -1,31 +1,150 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import os
 import sys
+import time
 
 from dotenv import load_dotenv
 
-from api.cron import run_briefing_pipeline
-from src.fetchers import fetch_all_sources
-from src.profile_store import get_default_profile
-from src.ranking import prepare_candidates
-from src.summarizer import summarize_briefing
-from src.telegram_sender import format_briefing_message
-from src.weather import fetch_weather_and_aqi
+from src.commands import build_user_briefing, handle_message
+from src.fetchers import fetch_shared_sources
+from src.state import (
+    get_default_user,
+    list_registered_users,
+    merge_and_save_user,
+    prune_seen,
+    record_source_health_batch,
+)
+from src.telegram_sender import (
+    MAIN_REPLY_KEYBOARD,
+    delete_webhook,
+    get_updates,
+    send_telegram_message,
+)
+
+
+def run_dry_run() -> int:
+    """Print default user's briefing to stdout without Telegram or Gist."""
+    user = get_default_user()
+    html_msg, _, _, _ = build_user_briefing(user)
+    print(html_msg)
+    return 0
+
+
+def run_daily() -> int:
+    """Send morning briefings to all active users whose mode is morning or both."""
+    users, gist_ok = list_registered_users()
+    if not users:
+        print("No registered users and no fallback TELEGRAM_CHAT_ID.")
+        return 0
+
+    try:
+        shared = fetch_shared_sources(timeout=8)
+        src_status = shared.get("source_status", {})
+
+        if src_status and not any(src_status.values()):
+            for cid, user in users.items():
+                if not user.get("paused") and user.get("mode") in ("morning", "both"):
+                    send_telegram_message(
+                        cid,
+                        "Morning Briefing Alert: All shared news sources failed today.",
+                        parse_mode=None,
+                    )
+            if gist_ok:
+                record_source_health_batch(src_status)
+            return 1
+
+        last_groq = None
+        all_status = dict(src_status)
+
+        for cid, user in users.items():
+            if user.get("paused") or user.get("mode") not in ("morning", "both"):
+                continue
+            html_msg, groq_status, used_keys, user_src_status = build_user_briefing(
+                user, shared_data=shared
+            )
+            last_groq = groq_status
+            all_status.update(user_src_status)
+
+            sent = send_telegram_message(cid, html_msg, reply_markup=MAIN_REPLY_KEYBOARD)
+            if sent and gist_ok:
+                now = int(time.time())
+                new_seen = prune_seen(user.get("seen"), now_epoch=now)
+                for skey in used_keys:
+                    new_seen[skey] = now
+                merge_and_save_user(
+                    cid,
+                    {
+                        "seen": new_seen,
+                        "last_brief": {"ts": now, "html": html_msg},
+                    },
+                )
+
+        if gist_ok:
+            alerts = record_source_health_batch(all_status, last_groq)
+            for failed_src in alerts:
+                owner_cid = os.getenv("TELEGRAM_CHAT_ID", "").strip() or next(iter(users))
+                send_telegram_message(
+                    owner_cid,
+                    f"Source {failed_src} has failed 3 days in a row.",
+                    parse_mode=None,
+                )
+
+        return 0
+    except Exception as exc:
+        err_msg = f"Morning briefing failed: {type(exc).__name__}: {str(exc)[:200]}"
+        owner_cid = os.getenv("TELEGRAM_CHAT_ID", "").strip() or next(iter(users), "")
+        if owner_cid:
+            send_telegram_message(owner_cid, err_msg, parse_mode=None)
+        print(err_msg, file=sys.stderr)
+        return 1
+
+
+def run_listen(duration_seconds: int = 270) -> int:
+    """Long-poll Telegram getUpdates for ~270s, handling commands statelessly."""
+    delete_webhook()
+    deadline = time.monotonic() + duration_seconds
+    offset: int | None = None
+
+    while time.monotonic() < deadline:
+        remaining = int(max(1, min(25, deadline - time.monotonic())))
+        updates = get_updates(offset=offset, timeout=remaining)
+        if not updates:
+            continue
+
+        max_uid = offset or 0
+        for upd in updates:
+            uid = int(upd.get("update_id") or 0)
+            if uid >= max_uid:
+                max_uid = uid + 1
+            msg = upd.get("message") or upd.get("edited_message")
+            if isinstance(msg, dict):
+                try:
+                    handle_message(msg)
+                except Exception as exc:
+                    print(f"Error handling update {uid}: {exc}", file=sys.stderr)
+
+        offset = max_uid
+        # Confirm processed batch to Telegram so updates are not re-delivered
+        get_updates(offset=offset, timeout=0)
+
+    return 0
 
 
 def main() -> int:
     load_dotenv()
 
-    parser = argparse.ArgumentParser(
-        description="Daily Telegram Morning Briefing Bot (local runner)"
-    )
+    parser = argparse.ArgumentParser(description="PixelsUpdate Telegram Morning Briefing Bot")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--dry-run", action="store_true", help="Print default briefing to stdout.")
+    group.add_argument("--daily", action="store_true", help="Send scheduled morning briefings.")
+    group.add_argument("--listen", action="store_true", help="Poll Telegram getUpdates for 270s.")
     parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Fetch, rank, summarize, and print the briefing to stdout without Redis or Telegram.",
+        "--duration",
+        type=int,
+        default=270,
+        help="Polling duration in seconds for --listen (default: 270).",
     )
     args = parser.parse_args()
 
@@ -33,27 +152,10 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8")
 
     if args.dry_run:
-        profile = get_default_profile()
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f_sources = pool.submit(fetch_all_sources, profile, 8)
-            f_weather = pool.submit(fetch_weather_and_aqi, 8)
-            raw_data = f_sources.result()
-            weather = f_weather.result()
-
-        candidates = prepare_candidates(raw_data, profile)
-        summary_data, _ = summarize_briefing(candidates, profile)
-        message = format_briefing_message(summary_data, profile, weather=weather)
-        print(message)
-        return 0
-
-    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-    if not chat_id:
-        print("Error: TELEGRAM_CHAT_ID is not set.", file=sys.stderr)
-        return 1
-
-    result = run_briefing_pipeline(chat_id, dry_run=False)
-    print(f"Pipeline result: {result['status']}")
-    return 0 if result["status"] in ("sent", "paused") else 1
+        return run_dry_run()
+    if args.daily:
+        return run_daily()
+    return run_listen(duration_seconds=args.duration)
 
 
 if __name__ == "__main__":

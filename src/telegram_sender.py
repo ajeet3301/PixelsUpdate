@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import html
 import os
 from typing import Any
@@ -9,6 +9,12 @@ from zoneinfo import ZoneInfo
 import requests
 
 TELEGRAM_MAX_LENGTH = 4096
+TODAY_BUTTON_TEXT = "📰 Today's update"
+MAIN_REPLY_KEYBOARD: dict[str, Any] = {
+    "keyboard": [[{"text": TODAY_BUTTON_TEXT}]],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
 
 
 def escape_html(text: str) -> str:
@@ -28,40 +34,30 @@ def escape_url(url: str) -> str:
     )
 
 
-def get_ist_now() -> datetime:
-    """Return current datetime in Asia/Kolkata."""
+def get_ist_date_str() -> str:
+    """Return today's date in Asia/Kolkata formatted as 'DD MMM YYYY'."""
     try:
         ist_tz = ZoneInfo("Asia/Kolkata")
     except Exception:
         ist_tz = timezone(timedelta(hours=5, minutes=30))
-    return datetime.now(ist_tz)
-
-
-def get_ist_today() -> date:
-    """Return today's date in Asia/Kolkata."""
-    return get_ist_now().date()
-
-
-def get_ist_date_str() -> str:
-    """Return today's date in Asia/Kolkata formatted as 'DD MMM YYYY'."""
-    return get_ist_now().strftime("%d %b %Y")
+    return datetime.now(ist_tz).strftime("%d %b %Y")
 
 
 def format_briefing_message(
     summary_data: dict[str, list[dict[str, Any]]],
-    profile: dict[str, Any],
+    user: dict[str, Any],
     weather: dict[str, Any] | None = None,
-    reminders: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Format the daily briefing into Telegram HTML."""
-    name = escape_html(str(profile.get("name", "Ajeet")))
+    """Format the briefing into the exact Telegram HTML layout."""
+    name = escape_html(str(user.get("name", "Ajeet")))
+    place_raw = str(user.get("place", "Greater Noida")).strip() or "Greater Noida"
+    place_escaped = escape_html(place_raw)
     date_str = get_ist_date_str()
 
-    raw_location = str(profile.get("location", "Greater Noida, Delhi NCR")).strip()
-    if raw_location.lower() == "greater noida, delhi ncr":
-        location_label = "Greater Noida &amp; Delhi NCR"
+    if "delhi ncr" in place_raw.lower():
+        local_header = place_escaped
     else:
-        location_label = escape_html(raw_location)
+        local_header = f"{place_escaped} &amp; Delhi NCR"
 
     lines: list[str] = [
         f"☀️ <b>Hello {name}, these are today's news headlines</b> — {date_str}",
@@ -75,22 +71,16 @@ def format_briefing_message(
             aqi_label = escape_html(str(weather.get("aqi_label", "")))
             tip = escape_html(str(weather.get("tip", "")))
             lines.append(
-                f"🌤 <b>Greater Noida:</b> {temp}°C, {rain_prob}% rain · "
+                f"🌤 <b>{place_escaped}:</b> {temp}°C, {rain_prob}% rain · "
                 f"AQI {aqi_val} ({aqi_label}) — {tip}"
             )
         else:
-            lines.append(f"🌤 <b>Greater Noida:</b> {temp}°C, {rain_prob}% rain")
+            lines.append(f"🌤 <b>{place_escaped}:</b> {temp}°C, {rain_prob}% rain")
 
-    lines.extend(
-        [
-            "",
-            "🚀 <b>Top Tech &amp; AI Headlines</b>",
-        ]
-    )
-
+    lines.extend(["", "🚀 <b>Top Tech &amp; AI Headlines</b>"])
     tech_items = summary_data.get("tech", [])
     if tech_items:
-        for item in tech_items:
+        for item in tech_items[:5]:
             title = escape_html(str(item.get("title", "")))
             summary = escape_html(str(item.get("summary", "")))
             url = escape_url(str(item.get("url", "")))
@@ -98,16 +88,10 @@ def format_briefing_message(
     else:
         lines.append("No major tech headlines fetched today.")
 
-    lines.extend(
-        [
-            "",
-            f"📍 <b>{location_label}: Tech Events &amp; Opportunities</b>",
-        ]
-    )
-
+    lines.extend(["", f"📍 <b>{local_header}: Tech Events &amp; Opportunities</b>"])
     local_items = summary_data.get("local", [])
     if local_items:
-        for item in local_items:
+        for item in local_items[:4]:
             title = escape_html(str(item.get("title", "")))
             summary = escape_html(str(item.get("summary", "")))
             url = escape_url(str(item.get("url", "")))
@@ -115,48 +99,7 @@ def format_briefing_message(
     else:
         lines.append("No new major local tech events detected today.")
 
-    if reminders:
-        lines.extend(["", "⏰ <b>Deadlines Coming Up</b>"])
-        for rem in reminders:
-            r_title = escape_html(str(rem.get("title", "")))
-            r_date = escape_html(str(rem.get("deadline", "")))
-            days_left = int(rem.get("days_left", 0))
-            day_word = "day" if days_left == 1 else "days"
-            r_url = escape_url(str(rem.get("url", "")))
-            lines.append(
-                f'• <b>{r_title}</b> — closes {r_date} ({days_left} {day_word} left) '
-                f'(<a href="{r_url}">Open</a>)'
-            )
-
     return "\n".join(lines)
-
-
-def format_feedback_message_and_keyboard(
-    summary_data: dict[str, list[dict[str, Any]]],
-) -> tuple[str, dict[str, Any]] | None:
-    """Build the quick-save message and inline keyboard (💾 buttons only)."""
-    ordered_items = list(summary_data.get("tech", [])) + list(summary_data.get("local", []))
-    if not ordered_items:
-        return None
-
-    lines = ["<b>💾 Save items for deadline reminders</b>"]
-    save_buttons: list[dict[str, str]] = []
-
-    for idx, item in enumerate(ordered_items, start=1):
-        item_id = str(item.get("id", "")).strip()
-        if not item_id:
-            continue
-        short_title = str(item.get("title", "")).strip()
-        if len(short_title) > 55:
-            short_title = short_title[:52].rstrip() + "..."
-        lines.append(f"{idx}. {escape_html(short_title)}")
-        save_buttons.append({"text": f"💾 {idx}", "callback_data": f"sv:{item_id}"})
-
-    if not save_buttons:
-        return None
-
-    keyboard_rows = [save_buttons[i : i + 3] for i in range(0, len(save_buttons), 3)]
-    return "\n".join(lines), {"inline_keyboard": keyboard_rows}
 
 
 def split_message(text: str, max_length: int = TELEGRAM_MAX_LENGTH) -> list[str]:
@@ -195,7 +138,6 @@ def split_message(text: str, max_length: int = TELEGRAM_MAX_LENGTH) -> list[str]
 
     if current:
         chunks.append(current)
-
     return chunks
 
 
@@ -236,25 +178,46 @@ def send_telegram_message(
     return all_ok
 
 
-def answer_callback_query(
-    callback_query_id: str,
-    text: str = "",
-    show_alert: bool = False,
-    timeout: int = 8,
-) -> bool:
-    """Acknowledge a Telegram inline keyboard callback_query to stop the spinner."""
+def get_updates(
+    offset: int | None = None,
+    timeout: int = 25,
+) -> list[dict[str, Any]]:
+    """Long-poll Telegram getUpdates."""
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    if not token or not callback_query_id:
-        return False
+    if not token:
+        return []
 
-    api_url = f"https://api.telegram.org/bot{token}/answerCallbackQuery"
-    payload: dict[str, Any] = {
-        "callback_query_id": callback_query_id,
-        "text": text,
-        "show_alert": show_alert,
+    params: dict[str, Any] = {
+        "timeout": timeout,
+        "allowed_updates": '["message"]',
     }
+    if offset is not None:
+        params["offset"] = offset
+
     try:
-        resp = requests.post(api_url, json=payload, timeout=timeout)
+        resp = requests.get(
+            f"https://api.telegram.org/bot{token}/getUpdates",
+            params=params,
+            timeout=timeout + 5,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        results = payload.get("result")
+        return results if isinstance(results, list) else []
+    except Exception:
+        return []
+
+
+def delete_webhook(timeout: int = 10) -> bool:
+    """Ensure any old webhook is removed before long-polling with getUpdates."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        return False
+    try:
+        resp = requests.get(
+            f"https://api.telegram.org/bot{token}/deleteWebhook",
+            timeout=timeout,
+        )
         return resp.status_code == 200
     except Exception:
         return False
