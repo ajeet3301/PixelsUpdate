@@ -7,7 +7,7 @@ import sys
 
 from dotenv import load_dotenv
 
-from api.cron import handler, run_briefing_pipeline  # noqa: F401
+from api.cron import run_briefing_pipeline
 from src.fetchers import fetch_all_sources
 from src.profile_store import get_default_profile
 from src.ranking import prepare_candidates
