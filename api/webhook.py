@@ -14,7 +14,6 @@ if ROOT_DIR not in sys.path:
 from api.cron import run_briefing_pipeline  # noqa: E402
 from src.profile_store import (  # noqa: E402
     add_saved_item,
-    apply_feedback_weight,
     get_all_source_health,
     get_groq_status,
     get_item,
@@ -81,13 +80,7 @@ def _handle_callback_query(cq: dict[str, Any], allowed_chat_id: str) -> None:
         answer_callback_query(cq_id, "Item expired or not found")
         return
 
-    if action == "up":
-        apply_feedback_weight(chat_id, list(item.get("tags") or []), +1)
-        answer_callback_query(cq_id, "👍 Liked! Will boost similar topics")
-    elif action == "dn":
-        apply_feedback_weight(chat_id, list(item.get("tags") or []), -1)
-        answer_callback_query(cq_id, "👎 Noted! Will show less like this")
-    elif action == "sv":
+    if action == "sv":
         _, status_msg = add_saved_item(chat_id, item_id, item)
         answer_callback_query(cq_id, status_msg)
     else:

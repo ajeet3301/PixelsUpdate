@@ -134,13 +134,13 @@ def format_briefing_message(
 def format_feedback_message_and_keyboard(
     summary_data: dict[str, list[dict[str, Any]]],
 ) -> tuple[str, dict[str, Any]] | None:
-    """Build the 'Rate today's picks' message and inline keyboard (up/dn/sv)."""
+    """Build the quick-save message and inline keyboard (💾 buttons only)."""
     ordered_items = list(summary_data.get("tech", [])) + list(summary_data.get("local", []))
     if not ordered_items:
         return None
 
-    lines = ["<b>Rate today's picks</b>"]
-    keyboard_rows: list[list[dict[str, str]]] = []
+    lines = ["<b>💾 Save items for deadline reminders</b>"]
+    save_buttons: list[dict[str, str]] = []
 
     for idx, item in enumerate(ordered_items, start=1):
         item_id = str(item.get("id", "")).strip()
@@ -150,17 +150,12 @@ def format_feedback_message_and_keyboard(
         if len(short_title) > 55:
             short_title = short_title[:52].rstrip() + "..."
         lines.append(f"{idx}. {escape_html(short_title)}")
-        keyboard_rows.append(
-            [
-                {"text": f"👍 {idx}", "callback_data": f"up:{item_id}"},
-                {"text": f"👎 {idx}", "callback_data": f"dn:{item_id}"},
-                {"text": f"💾 {idx}", "callback_data": f"sv:{item_id}"},
-            ]
-        )
+        save_buttons.append({"text": f"💾 {idx}", "callback_data": f"sv:{item_id}"})
 
-    if not keyboard_rows:
+    if not save_buttons:
         return None
 
+    keyboard_rows = [save_buttons[i : i + 3] for i in range(0, len(save_buttons), 3)]
     return "\n".join(lines), {"inline_keyboard": keyboard_rows}
 
 
