@@ -238,53 +238,58 @@ def _handle_command(chat_id: str, text: str) -> None:
     )
 
 
+def handle_webhook_post(req: BaseHTTPRequestHandler) -> None:
+    """Process a Telegram webhook POST request on any BaseHTTPRequestHandler."""
+    def _send_json(status: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        req.send_response(status)
+        req.send_header("Content-Type", "application/json; charset=utf-8")
+        req.send_header("Content-Length", str(len(body)))
+        req.end_headers()
+        req.wfile.write(body)
+
+    if not _is_valid_telegram_secret(req.headers.get("X-Telegram-Bot-Api-Secret-Token")):
+        _send_json(403, {"error": "Forbidden"})
+        return
+
+    try:
+        length = int(req.headers.get("Content-Length", "0"))
+    except ValueError:
+        length = 0
+
+    raw_body = req.rfile.read(length) if length > 0 else b"{}"
+    try:
+        update = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        _send_json(400, {"error": "Invalid JSON"})
+        return
+
+    allowed_chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+
+    if "callback_query" in update and isinstance(update["callback_query"], dict):
+        _handle_callback_query(update["callback_query"], allowed_chat_id)
+        _send_json(200, {"ok": True})
+        return
+
+    message = update.get("message") or update.get("edited_message") or {}
+    chat_id = str((message.get("chat") or {}).get("id", "")).strip()
+    text = str(message.get("text", "")).strip()
+
+    if not allowed_chat_id or chat_id != allowed_chat_id:
+        _send_json(200, {"ok": True, "ignored": True})
+        return
+
+    if text.startswith("/"):
+        _handle_command(chat_id, text)
+
+    _send_json(200, {"ok": True})
+
+
 class handler(BaseHTTPRequestHandler):
     """Vercel Python serverless handler for Telegram webhook updates."""
 
-    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
-        body = json.dumps(payload).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
     def do_POST(self) -> None:
-        if not _is_valid_telegram_secret(self.headers.get("X-Telegram-Bot-Api-Secret-Token")):
-            self._send_json(403, {"error": "Forbidden"})
-            return
-
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            length = 0
-
-        raw_body = self.rfile.read(length) if length > 0 else b"{}"
-        try:
-            update = json.loads(raw_body.decode("utf-8"))
-        except Exception:
-            self._send_json(400, {"error": "Invalid JSON"})
-            return
-
-        allowed_chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-
-        if "callback_query" in update and isinstance(update["callback_query"], dict):
-            _handle_callback_query(update["callback_query"], allowed_chat_id)
-            self._send_json(200, {"ok": True})
-            return
-
-        message = update.get("message") or update.get("edited_message") or {}
-        chat_id = str((message.get("chat") or {}).get("id", "")).strip()
-        text = str(message.get("text", "")).strip()
-
-        if not allowed_chat_id or chat_id != allowed_chat_id:
-            self._send_json(200, {"ok": True, "ignored": True})
-            return
-
-        if text.startswith("/"):
-            _handle_command(chat_id, text)
-
-        self._send_json(200, {"ok": True})
+        handle_webhook_post(self)
 
     def log_message(self, format: str, *args: object) -> None:
         return

@@ -185,5 +185,13 @@ class handler(BaseHTTPRequestHandler):
                 "application/json; charset=utf-8",
             )
 
+    def do_POST(self) -> None:
+        if urlparse(self.path).path.rstrip("/") == "/api/webhook":
+            from api.webhook import handle_webhook_post
+
+            handle_webhook_post(self)
+            return
+        self._send_response(405, json.dumps({"error": "Method Not Allowed"}), "application/json")
+
     def log_message(self, format: str, *args: object) -> None:
         return
