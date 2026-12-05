@@ -1,2 +1,13 @@
+[project]
+name = "pixels-update"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "requests",
+    "feedparser",
+    "python-dotenv",
+    "upstash-blob",
+]
+
 [tool.vercel]
 entrypoint = "api.cron:handler"
