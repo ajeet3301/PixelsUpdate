@@ -1,3 +1,4 @@
 requests
 feedparser
 python-dotenv
+upstash-blob
