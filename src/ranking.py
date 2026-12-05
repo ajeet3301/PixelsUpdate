@@ -128,7 +128,7 @@ def prepare_candidates(
     tech_items: list[dict[str, Any]],
     local_items: list[dict[str, Any]],
     user: dict[str, Any],
-    max_tech: int = 15,
+    max_tech: int = 20,
     max_local: int = 10,
 ) -> dict[str, list[dict[str, Any]]]:
     """Deduplicate, drop seen items, score, and cap to top ~25 items for Groq."""

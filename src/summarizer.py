@@ -29,7 +29,7 @@ def _truncate_words(text: str, max_words: int = 30) -> str:
 
 def _raw_fallback(
     candidates: dict[str, list[dict[str, Any]]],
-    max_tech: int = 5,
+    max_tech: int = 10,
     max_local: int = 4,
 ) -> dict[str, list[dict[str, Any]]]:
     """Return top ranked candidates formatted without an LLM."""
@@ -102,7 +102,7 @@ def _build_prompt(
         f"Place: {place}\n"
         f"Tone: {tone}. {tone_note}\n\n"
         "Instructions:\n"
-        "1. Select up to 5 highest-signal items from TECH_CANDIDATES, favouring the user's interests.\n"
+        "1. Select up to 10 highest-signal items from TECH_CANDIDATES, favouring the user's interests.\n"
         "2. Select up to 4 items from LOCAL_CANDIDATES; for local items prioritise hackathons with upcoming deadlines.\n"
         "3. Summarise each in under 35 words.\n"
         "4. Refer to items ONLY by their exact provided `id`. Do NOT include URLs in your JSON.\n"
@@ -143,7 +143,7 @@ def _call_groq(api_key: str, model: str, prompt: str, timeout: int = 20) -> tupl
 def _reattach_urls(
     parsed: dict[str, Any],
     candidates: dict[str, list[dict[str, Any]]],
-    max_tech: int = 5,
+    max_tech: int = 10,
     max_local: int = 4,
 ) -> dict[str, list[dict[str, Any]]]:
     """Map model-returned IDs back to the real candidate URLs."""

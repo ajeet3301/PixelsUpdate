@@ -80,7 +80,7 @@ def format_briefing_message(
     lines.extend(["", "🚀 <b>Top Tech &amp; AI Headlines</b>"])
     tech_items = summary_data.get("tech", [])
     if tech_items:
-        for item in tech_items[:5]:
+        for item in tech_items[:10]:
             title = escape_html(str(item.get("title", "")))
             summary = escape_html(str(item.get("summary", "")))
             url = escape_url(str(item.get("url", "")))
