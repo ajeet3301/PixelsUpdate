@@ -32,6 +32,25 @@ DEFAULT_LOCAL_TERMS = (
     'hackathon OR "tech event" OR "AI summit" OR workshop OR internship OR developer'
 )
 NCR_KEYWORDS = ("delhi", "ncr", "noida", "greater noida", "gurugram", "gurgaon")
+NOISE_KEYWORDS = (
+    "nyt strands",
+    "wordle",
+    "quordle",
+    "connections hints",
+    "strands hints",
+    "minecraft",
+    "fortnite",
+    "horoscope",
+    "coupon",
+    "deal of the day",
+    "price leak",
+    "allegedly leak",
+)
+
+
+def _is_noise_title(title: str) -> bool:
+    low = title.lower()
+    return any(kw in low for kw in NOISE_KEYWORDS)
 
 
 def _clean_text(text: str) -> str:
@@ -74,21 +93,25 @@ def fetch_google_news_tech(timeout: int = 8) -> tuple[list[dict[str, Any]], bool
         resp.raise_for_status()
         feed = feedparser.parse(resp.content)
         items: list[dict[str, Any]] = []
-        for entry in feed.entries[:15]:
+        for entry in feed.entries[:25]:
             title = _clean_text(entry.get("title", ""))
             link = entry.get("link", "").strip()
-            summary = _clean_text(entry.get("summary", ""))
             published = entry.get("published", "")
-            if title and link:
-                items.append(
-                    {
-                        "title": title,
-                        "url": link,
-                        "source": "Google News Tech",
-                        "published": published,
-                        "snippet": summary[:280],
-                    }
-                )
+            if not title or not link or _is_noise_title(title):
+                continue
+            publisher = ""
+            if isinstance(entry.get("source"), dict):
+                publisher = str(entry["source"].get("title") or "").strip()
+            snippet = f"Reported by {publisher}" if publisher else "Tech & industry headline"
+            items.append(
+                {
+                    "title": title,
+                    "url": link,
+                    "source": "Google News Tech",
+                    "published": published,
+                    "snippet": snippet,
+                }
+            )
         return items, True
     except Exception:
         return [], False
@@ -169,15 +192,20 @@ def fetch_hf_daily_papers(limit: int = 10, timeout: int = 8) -> tuple[list[dict[
             paper_id = str(paper.get("id", "")).strip()
             title = _clean_text(paper.get("title", "") or entry.get("title", ""))
             summary = _clean_text(paper.get("summary", ""))
+            upvotes = int(paper.get("upvotes") or entry.get("numUpvotes") or 0)
             if not title or not paper_id:
                 continue
+            first_sentence = summary.split(". ")[0].strip()
+            if first_sentence and not first_sentence.endswith("."):
+                first_sentence += "."
             items.append(
                 {
                     "title": title,
                     "url": f"https://huggingface.co/papers/{paper_id}",
                     "source": "Hugging Face Papers",
                     "published": entry.get("publishedAt", ""),
-                    "snippet": summary[:280],
+                    "upvotes": upvotes,
+                    "snippet": (first_sentence or summary)[:240],
                 }
             )
         return items, True
@@ -368,7 +396,7 @@ def fetch_devfolio_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], b
 
 
 def filter_hackathons_for_place(items: list[dict[str, Any]], place: str) -> list[dict[str, Any]]:
-    """Keep online/hybrid hackathons plus ones near user's place or Delhi NCR."""
+    """Keep pure online hackathons plus ones near user's place or Delhi NCR."""
     place_tokens = [p.strip().lower() for p in re.split(r"[,&/]+", place or "") if p.strip()]
     allowed_cities = set(NCR_KEYWORDS) | set(place_tokens)
     kept: list[dict[str, Any]] = []
@@ -376,10 +404,10 @@ def filter_hackathons_for_place(items: list[dict[str, Any]], place: str) -> list
         mode = str(item.get("mode", "")).lower()
         loc_text = str(item.get("location_text", "")).lower()
         combined = f"{mode} {loc_text}"
-        if any(tag in combined for tag in ("online", "hybrid", "virtual")):
+        if any(city in combined for city in allowed_cities):
             kept.append(item)
             continue
-        if any(city in combined for city in allowed_cities):
+        if mode in ("online", "virtual"):
             kept.append(item)
     return kept
 

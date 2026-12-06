@@ -8,6 +8,42 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
+HIGH_SIGNAL_KEYWORDS = (
+    "ai",
+    "llm",
+    "model",
+    "paper",
+    "research",
+    "benchmark",
+    "open-source",
+    "open source",
+    "agent",
+    "reasoning",
+    "quantum",
+    "chip",
+    "gpu",
+    "robot",
+    "security",
+    "linux",
+    "kernel",
+    "breakthrough",
+    "fusion",
+    "space",
+    "biotech",
+)
+
+LOW_SIGNAL_KEYWORDS = (
+    "camera",
+    "megapixel",
+    "smartphone",
+    "unboxing",
+    "review",
+    "leak",
+    "rumor",
+    "hints",
+    "wallpaper",
+)
+
 
 def make_seen_key(url: str) -> str:
     """Return first 12 hex chars of SHA-1(url) for seen-memory storage."""
@@ -82,7 +118,7 @@ def score_item(
     interests: list[str],
     is_local: bool = False,
 ) -> float:
-    """Pre-rank by recency, HN points, interest match, and upcoming deadlines."""
+    """Pre-rank by recency, research/HN signal, interest match, and deadlines."""
     score = 0.0
     now = datetime.now(timezone.utc)
 
@@ -96,9 +132,15 @@ def score_item(
         elif age_hours <= 168:
             score += 1.0
 
+    # Hacker News engagement
     points = int(item.get("points") or 0)
     if points > 0:
-        score += min(points / 40.0, 6.0)
+        score += min(points / 40.0, 7.0)
+
+    # Hugging Face Daily Papers research boost
+    if item.get("source") == "Hugging Face Papers":
+        upvotes = int(item.get("upvotes") or 0)
+        score += 5.5 + min(upvotes / 15.0, 4.0)
 
     text = f"{item.get('title', '')} {item.get('snippet', '')}".lower()
     for kw in interests:
@@ -108,6 +150,14 @@ def score_item(
         pattern = rf"\b{re.escape(cleaned)}\b" if len(cleaned) <= 3 else re.escape(cleaned)
         if re.search(pattern, text):
             score += 2.5
+
+    for kw in HIGH_SIGNAL_KEYWORDS:
+        if kw in text:
+            score += 1.2
+
+    for kw in LOW_SIGNAL_KEYWORDS:
+        if kw in text:
+            score -= 3.5
 
     deadline_str = item.get("deadline")
     if deadline_str:
@@ -131,7 +181,7 @@ def prepare_candidates(
     max_tech: int = 20,
     max_local: int = 10,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Deduplicate, drop seen items, score, and cap to top ~25 items for Groq."""
+    """Deduplicate, drop seen items, score, and select top ~25 items for Groq."""
     seen_map = user.get("seen") or {}
     interests = list(user.get("interests") or ["tech", "AI", "hackathons", "internships"])
 

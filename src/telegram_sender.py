@@ -84,8 +84,11 @@ def format_briefing_message(
             title = escape_html(str(item.get("title", "")))
             summary = escape_html(str(item.get("summary", "")))
             url = escape_url(str(item.get("url", "")))
-            lines.append(f'• <b>{title}</b> — {summary} (<a href="{url}">Read</a>)')
+            lines.append("")
+            lines.append(f"• <b>{title}</b>")
+            lines.append(f'  {summary} (<a href="{url}">Read</a>)')
     else:
+        lines.append("")
         lines.append("No major tech headlines fetched today.")
 
     lines.extend(["", f"📍 <b>{local_header}: Tech Events &amp; Opportunities</b>"])
@@ -95,8 +98,11 @@ def format_briefing_message(
             title = escape_html(str(item.get("title", "")))
             summary = escape_html(str(item.get("summary", "")))
             url = escape_url(str(item.get("url", "")))
-            lines.append(f'• <b>{title}</b> — {summary} (<a href="{url}">Details</a>)')
+            lines.append("")
+            lines.append(f"• <b>{title}</b>")
+            lines.append(f'  {summary} (<a href="{url}">Details</a>)')
     else:
+        lines.append("")
         lines.append("No new major local tech events detected today.")
 
     return "\n".join(lines)
