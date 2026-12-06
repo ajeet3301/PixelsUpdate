@@ -313,4 +313,16 @@ def get_system_status() -> dict[str, Any]:
         "gist_ok": True,
         "health": meta.get("health") or {},
         "groq": meta.get("groq") or {},
+        "last_daily_ist_date": meta.get("last_daily_ist_date"),
     }
+
+
+def mark_daily_sent_ist(ist_date_str: str) -> None:
+    """Record today's IST date in _meta.last_daily_ist_date so listener catch-up won't double-send."""
+    fresh_state, ok = read_gist_state()
+    if not ok:
+        return
+    meta = dict(fresh_state.get("_meta") or {})
+    meta["last_daily_ist_date"] = ist_date_str
+    fresh_state["_meta"] = meta
+    write_gist_state(fresh_state)

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import os
 import sys
 import time
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
@@ -11,7 +13,9 @@ from src.commands import build_user_briefing, handle_message
 from src.fetchers import fetch_shared_sources
 from src.state import (
     get_default_user,
+    get_system_status,
     list_registered_users,
+    mark_daily_sent_ist,
     merge_and_save_user,
     prune_seen,
     record_source_health_batch,
@@ -30,6 +34,13 @@ def run_dry_run() -> int:
     html_msg, _, _, _ = build_user_briefing(user)
     print(html_msg)
     return 0
+
+
+def _ist_now() -> datetime:
+    try:
+        return datetime.now(ZoneInfo("Asia/Kolkata"))
+    except Exception:
+        return datetime.now(timezone(timedelta(hours=5, minutes=30)))
 
 
 def run_daily() -> int:
@@ -82,6 +93,7 @@ def run_daily() -> int:
                 )
 
         if gist_ok:
+            mark_daily_sent_ist(_ist_now().date().isoformat())
             alerts = record_source_health_batch(all_status, last_groq)
             for failed_src in alerts:
                 owner_cid = os.getenv("TELEGRAM_CHAT_ID", "").strip() or next(iter(users))
@@ -102,8 +114,16 @@ def run_daily() -> int:
 
 
 def run_listen(duration_seconds: int = 270) -> int:
-    """Long-poll Telegram getUpdates for ~270s, handling commands statelessly."""
+    """Long-poll Telegram getUpdates for ~270s, with automatic morning catch-up."""
     delete_webhook()
+
+    now_ist = _ist_now()
+    if (now_ist.hour > 7 or (now_ist.hour == 7 and now_ist.minute >= 20)) and now_ist.hour < 12:
+        status = get_system_status()
+        today_str = now_ist.date().isoformat()
+        if status.get("gist_ok") and status.get("last_daily_ist_date") != today_str:
+            run_daily()
+
     deadline = time.monotonic() + duration_seconds
     offset: int | None = None
 
