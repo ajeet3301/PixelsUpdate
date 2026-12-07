@@ -118,7 +118,7 @@ def run_listen(duration_seconds: int = 270) -> int:
     delete_webhook()
 
     now_ist = _ist_now()
-    if (now_ist.hour > 7 or (now_ist.hour == 7 and now_ist.minute >= 20)) and now_ist.hour < 12:
+    if (now_ist.hour > 7 or (now_ist.hour == 7 and now_ist.minute >= 30)) and now_ist.hour < 12:
         status = get_system_status()
         today_str = now_ist.date().isoformat()
         if status.get("gist_ok") and status.get("last_daily_ist_date") != today_str:

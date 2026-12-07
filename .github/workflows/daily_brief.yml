@@ -2,7 +2,7 @@ name: Daily Morning Briefing
 
 on:
   schedule:
-    - cron: "50 1 * * *"
+    - cron: "0 2 * * *"
   workflow_dispatch:
 
 jobs:

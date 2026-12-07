@@ -60,7 +60,7 @@ def format_briefing_message(
         local_header = f"{place_escaped} &amp; Delhi NCR"
 
     lines: list[str] = [
-        f"☀️ <b>Hello {name}, these are today's news headlines</b> — {date_str}",
+        f"☀️ <b>Good morning {name}, these are today's news headlines</b> — {date_str}",
     ]
 
     if weather and "temp" in weather:
