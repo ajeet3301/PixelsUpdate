@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from difflib import SequenceMatcher
-from email.utils import parsedate_to_datetime
 import hashlib
 import re
+from datetime import UTC, datetime
+from difflib import SequenceMatcher
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -74,6 +74,13 @@ def _is_similar_title(title_a: str, title_b: str, threshold: float = 0.82) -> bo
     return SequenceMatcher(None, norm_a, norm_b).ratio() >= threshold
 
 
+def _has_keyword(text: str, keyword: str) -> bool:
+    cleaned = keyword.strip().lower()
+    if not cleaned:
+        return False
+    return bool(re.search(rf"\b{re.escape(cleaned)}\b", text))
+
+
 def deduplicate_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Remove items with duplicate URLs or near-identical titles."""
     unique: list[dict[str, Any]] = []
@@ -103,12 +110,12 @@ def _parse_datetime(raw: str) -> datetime | None:
         return None
     try:
         dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
     except Exception:
         pass
     try:
         dt = parsedate_to_datetime(raw)
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
     except Exception:
         return None
 
@@ -118,9 +125,9 @@ def score_item(
     interests: list[str],
     is_local: bool = False,
 ) -> float:
-    """Pre-rank by recency, research/HN signal, interest match, and deadlines."""
+    """Pre-rank by recency, research/HN signal, whole-word interest match, and deadlines."""
     score = 0.0
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     pub_dt = _parse_datetime(str(item.get("published", "")))
     if pub_dt:
@@ -132,31 +139,25 @@ def score_item(
         elif age_hours <= 168:
             score += 1.0
 
-    # Hacker News engagement
     points = int(item.get("points") or 0)
     if points > 0:
         score += min(points / 40.0, 7.0)
 
-    # Hugging Face Daily Papers research boost
     if item.get("source") == "Hugging Face Papers":
         upvotes = int(item.get("upvotes") or 0)
         score += 5.5 + min(upvotes / 15.0, 4.0)
 
     text = f"{item.get('title', '')} {item.get('snippet', '')}".lower()
     for kw in interests:
-        cleaned = kw.strip().lower()
-        if not cleaned:
-            continue
-        pattern = rf"\b{re.escape(cleaned)}\b" if len(cleaned) <= 3 else re.escape(cleaned)
-        if re.search(pattern, text):
+        if _has_keyword(text, kw):
             score += 2.5
 
     for kw in HIGH_SIGNAL_KEYWORDS:
-        if kw in text:
+        if _has_keyword(text, kw):
             score += 1.2
 
     for kw in LOW_SIGNAL_KEYWORDS:
-        if kw in text:
+        if _has_keyword(text, kw):
             score -= 3.5
 
     deadline_str = item.get("deadline")

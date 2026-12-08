@@ -8,8 +8,14 @@ from typing import Any
 import requests
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-PRIMARY_MODEL = "llama-3.3-70b-versatile"
-FALLBACK_MODEL = "llama-3.1-8b-instant"
+DEFAULT_PRIMARY_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_FALLBACK_MODEL = "llama-3.1-8b-instant"
+
+
+def _get_models() -> tuple[str, str]:
+    primary = os.getenv("GROQ_PRIMARY_MODEL", "").strip() or DEFAULT_PRIMARY_MODEL
+    fallback = os.getenv("GROQ_FALLBACK_MODEL", "").strip() or DEFAULT_FALLBACK_MODEL
+    return primary, fallback
 
 
 def _strip_code_fences(text: str) -> str:
@@ -64,9 +70,9 @@ def _build_prompt(
     candidates: dict[str, list[dict[str, Any]]],
     user: dict[str, Any],
 ) -> str:
-    name = user.get("name", "Ajeet")
+    name = user.get("name", "Friend")
     interests = ", ".join(user.get("interests", ["tech", "AI", "hackathons", "internships"]))
-    place = user.get("place", "Greater Noida")
+    place = user.get("place", "New Delhi")
     tone = user.get("tone", "concise")
 
     tech_payload = [
@@ -104,7 +110,7 @@ def _build_prompt(
         "Instructions:\n"
         "1. Select up to 10 highest-signal items from TECH_CANDIDATES: prioritise world-changing tech breakthroughs, important AI research papers (Hugging Face Papers), and major engineering/industry news. Skip trivial gadget leaks or gaming guides.\n"
         "2. Select up to 4 items from LOCAL_CANDIDATES; prioritise genuine tech hackathons with upcoming deadlines, workshops, or internships.\n"
-        "3. Summarise each in under 35 words.\n"
+        "3. Summarise each in under 35 words. If an item has no description/snippet, restate the headline clearly without inventing facts.\n"
         "4. Refer to items ONLY by their exact provided `id`. Do NOT include URLs in your JSON.\n"
         "5. Return STRICT JSON only:\n"
         '{"tech": [{"id": "...", "title": "...", "summary": "..."}], '
@@ -192,7 +198,7 @@ def summarize_briefing(
     candidates: dict[str, list[dict[str, Any]]],
     user: dict[str, Any],
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
-    """Summarize ranked candidates with Groq free models, re-attaching real URLs."""
+    """Summarize ranked candidates with Groq free models, falling back on any non-200."""
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         return (
@@ -200,33 +206,34 @@ def summarize_briefing(
             {"ok": False, "model": "none", "fallback": True, "error": "GROQ_API_KEY missing"},
         )
 
+    primary_model, fallback_model = _get_models()
     prompt = _build_prompt(candidates, user)
     content: str | None = None
-    used_model = PRIMARY_MODEL
+    used_model = primary_model
     last_error: str | None = None
 
     try:
-        status, content, last_error = _call_groq(api_key, PRIMARY_MODEL, prompt)
-        if status == 429 or status >= 500:
-            used_model = FALLBACK_MODEL
-            status2, content2, err2 = _call_groq(api_key, FALLBACK_MODEL, prompt)
+        status, content, last_error = _call_groq(api_key, primary_model, prompt)
+        if status != 200:
+            used_model = fallback_model
+            status2, content2, err2 = _call_groq(api_key, fallback_model, prompt)
             if status2 == 200:
                 content = content2
                 last_error = None
             else:
-                last_error = f"{PRIMARY_MODEL} {last_error}; {FALLBACK_MODEL} {err2}"
+                last_error = f"{primary_model} {last_error}; {fallback_model} {err2}"
     except Exception as exc:
-        last_error = str(exc)
+        last_error = type(exc).__name__
         try:
-            used_model = FALLBACK_MODEL
-            status2, content2, err2 = _call_groq(api_key, FALLBACK_MODEL, prompt)
+            used_model = fallback_model
+            status2, content2, err2 = _call_groq(api_key, fallback_model, prompt)
             if status2 == 200:
                 content = content2
                 last_error = None
             else:
-                last_error = f"{last_error}; {FALLBACK_MODEL} {err2}"
+                last_error = f"{last_error}; {fallback_model} {err2}"
         except Exception as exc2:
-            last_error = f"{last_error}; {exc2}"
+            last_error = f"{last_error}; {type(exc2).__name__}"
             content = None
 
     if not content:
@@ -247,5 +254,5 @@ def summarize_briefing(
     except Exception as exc:
         return (
             _raw_fallback(candidates),
-            {"ok": False, "model": used_model, "fallback": True, "error": f"JSON parse: {exc}"},
+            {"ok": False, "model": used_model, "fallback": True, "error": f"JSON parse: {type(exc).__name__}"},
         )

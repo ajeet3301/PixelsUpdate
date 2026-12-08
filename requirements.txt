@@ -1,3 +1,4 @@
-requests
-feedparser
-python-dotenv
+requests==2.34.2
+feedparser==6.0.14
+python-dotenv==1.2.4
+tzdata==2025.2

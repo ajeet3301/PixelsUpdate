@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timedelta, timezone
 import os
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -12,10 +12,12 @@ from dotenv import load_dotenv
 from src.commands import build_user_briefing, handle_message
 from src.fetchers import fetch_shared_sources
 from src.state import (
+    begin_state_batch,
+    claim_daily_ist,
+    flush_state_batch,
     get_default_user,
     get_system_status,
     list_registered_users,
-    mark_daily_sent_ist,
     merge_and_save_user,
     prune_seen,
     record_source_health_batch,
@@ -28,6 +30,22 @@ from src.telegram_sender import (
 )
 
 
+def _ist_now() -> datetime:
+    try:
+        return datetime.now(ZoneInfo("Asia/Kolkata"))
+    except Exception:
+        return datetime.now(timezone(timedelta(hours=5, minutes=30)))
+
+
+def _owner_chat_id(users: dict[str, dict] | None = None) -> str:
+    owner = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if owner:
+        return owner
+    if users:
+        return next(iter(users), "")
+    return ""
+
+
 def run_dry_run() -> int:
     """Print default user's briefing to stdout without Telegram or Gist."""
     user = get_default_user()
@@ -36,18 +54,17 @@ def run_dry_run() -> int:
     return 0
 
 
-def _ist_now() -> datetime:
-    try:
-        return datetime.now(ZoneInfo("Asia/Kolkata"))
-    except Exception:
-        return datetime.now(timezone(timedelta(hours=5, minutes=30)))
-
-
 def run_daily() -> int:
     """Send morning briefings to all active users whose mode is morning or both."""
     users, gist_ok = list_registered_users()
     if not users:
-        print("No registered users and no fallback TELEGRAM_CHAT_ID.")
+        print("No registered users configured.")
+        return 0
+
+    owner_cid = _owner_chat_id(users)
+    today_ist = _ist_now().date().isoformat()
+    if gist_ok and not claim_daily_ist(today_ist):
+        print("Daily briefing already claimed for today.")
         return 0
 
     try:
@@ -55,13 +72,12 @@ def run_daily() -> int:
         src_status = shared.get("source_status", {})
 
         if src_status and not any(src_status.values()):
-            for cid, user in users.items():
-                if not user.get("paused") and user.get("mode") in ("morning", "both"):
-                    send_telegram_message(
-                        cid,
-                        "Morning Briefing Alert: All shared news sources failed today.",
-                        parse_mode=None,
-                    )
+            if owner_cid:
+                send_telegram_message(
+                    owner_cid,
+                    "Morning Briefing Alert: All shared news sources failed today.",
+                    parse_mode=None,
+                )
             if gist_ok:
                 record_source_health_batch(src_status)
             return 1
@@ -93,20 +109,18 @@ def run_daily() -> int:
                 )
 
         if gist_ok:
-            mark_daily_sent_ist(_ist_now().date().isoformat())
             alerts = record_source_health_batch(all_status, last_groq)
             for failed_src in alerts:
-                owner_cid = os.getenv("TELEGRAM_CHAT_ID", "").strip() or next(iter(users))
-                send_telegram_message(
-                    owner_cid,
-                    f"Source {failed_src} has failed 3 days in a row.",
-                    parse_mode=None,
-                )
+                if owner_cid:
+                    send_telegram_message(
+                        owner_cid,
+                        f"Source {failed_src} has failed 3 days in a row.",
+                        parse_mode=None,
+                    )
 
         return 0
     except Exception as exc:
-        err_msg = f"Morning briefing failed: {type(exc).__name__}: {str(exc)[:200]}"
-        owner_cid = os.getenv("TELEGRAM_CHAT_ID", "").strip() or next(iter(users), "")
+        err_msg = f"Morning briefing failed: {type(exc).__name__}"
         if owner_cid:
             send_telegram_message(owner_cid, err_msg, parse_mode=None)
         print(err_msg, file=sys.stderr)
@@ -114,7 +128,7 @@ def run_daily() -> int:
 
 
 def run_listen(duration_seconds: int = 270) -> int:
-    """Long-poll Telegram getUpdates for ~270s, with automatic morning catch-up."""
+    """Long-poll Telegram getUpdates for ~270s, with backoff and morning catch-up."""
     delete_webhook()
 
     now_ist = _ist_now()
@@ -126,24 +140,37 @@ def run_listen(duration_seconds: int = 270) -> int:
 
     deadline = time.monotonic() + duration_seconds
     offset: int | None = None
+    backoff = 2
 
     while time.monotonic() < deadline:
         remaining = int(max(1, min(25, deadline - time.monotonic())))
-        updates = get_updates(offset=offset, timeout=remaining)
+        updates, ok = get_updates(offset=offset, timeout=remaining)
+        if not ok:
+            sleep_for = min(backoff, max(0.0, deadline - time.monotonic()))
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+            backoff = min(backoff * 2, 30)
+            continue
+
+        backoff = 2
         if not updates:
             continue
 
         max_uid = offset or 0
-        for upd in updates:
-            uid = int(upd.get("update_id") or 0)
-            if uid >= max_uid:
-                max_uid = uid + 1
-            msg = upd.get("message") or upd.get("edited_message")
-            if isinstance(msg, dict):
-                try:
-                    handle_message(msg)
-                except Exception as exc:
-                    print(f"Error handling update {uid}: {exc}", file=sys.stderr)
+        begin_state_batch()
+        try:
+            for upd in updates:
+                uid = int(upd.get("update_id") or 0)
+                if uid >= max_uid:
+                    max_uid = uid + 1
+                msg = upd.get("message")
+                if isinstance(msg, dict):
+                    try:
+                        handle_message(msg)
+                    except Exception as exc:
+                        print(f"Error handling update {uid}: {type(exc).__name__}", file=sys.stderr)
+        finally:
+            flush_state_batch()
 
         offset = max_uid
         # Confirm processed batch to Telegram so updates are not re-delivered

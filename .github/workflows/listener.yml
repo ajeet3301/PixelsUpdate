@@ -5,8 +5,11 @@ on:
     - cron: "*/5 * * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: listener
+  group: bot-runner
   cancel-in-progress: false
 
 jobs:
@@ -30,6 +33,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_PRIMARY_MODEL: ${{ secrets.GROQ_PRIMARY_MODEL }}
+          GROQ_FALLBACK_MODEL: ${{ secrets.GROQ_FALLBACK_MODEL }}
           GIST_ID: ${{ secrets.GIST_ID }}
           GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
           INVITE_CODE: ${{ secrets.INVITE_CODE }}

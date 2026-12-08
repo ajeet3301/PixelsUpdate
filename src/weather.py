@@ -22,17 +22,19 @@ AQI_URL = (
 
 
 def aqi_label_and_tip(aqi: int | float) -> tuple[str, str]:
-    """Map US AQI value to Good / Moderate / Poor / Very Poor / Severe and a short tip."""
+    """Map US EPA AQI value to official US AQI category label and short tip."""
     val = int(round(aqi))
     if val <= 50:
         return "Good", "great air for outdoor plans"
     if val <= 100:
         return "Moderate", "fine for most outdoor activities"
     if val <= 150:
-        return "Poor", "limit prolonged outdoor exertion"
-    if val <= 250:
-        return "Very Poor", "carry a mask"
-    return "Severe", "carry a mask & avoid outdoor exertion"
+        return "Unhealthy for Sensitive Groups", "limit prolonged outdoor exertion"
+    if val <= 200:
+        return "Unhealthy", "carry a mask outdoors"
+    if val <= 300:
+        return "Very Unhealthy", "carry a mask & avoid outdoor exertion"
+    return "Hazardous", "stay indoors & wear an N95 mask"
 
 
 def geocode_place(place: str, timeout: int = 8) -> tuple[float, float, str] | None:
@@ -60,12 +62,22 @@ def _fetch_forecast(lat: float, lon: float, timeout: int = 8) -> dict[str, Any] 
         resp = requests.get(FORECAST_URL.format(lat=lat, lon=lon), timeout=timeout)
         resp.raise_for_status()
         data = resp.json()
-        temp = (data.get("current") or {}).get("temperature_2m")
-        if temp is None:
-            return None
-        rain_list = (data.get("daily") or {}).get("precipitation_probability_max") or [0]
+        current_temp = (data.get("current") or {}).get("temperature_2m")
+        daily = data.get("daily") or {}
+        tmax_list = daily.get("temperature_2m_max") or []
+        tmin_list = daily.get("temperature_2m_min") or []
+        rain_list = daily.get("precipitation_probability_max") or [0]
+
+        if not tmax_list or not tmin_list:
+            if current_temp is None:
+                return None
+            tmax_list = [current_temp]
+            tmin_list = [current_temp]
+
         return {
-            "temp": round(float(temp)),
+            "temp": round(float(current_temp if current_temp is not None else tmax_list[0])),
+            "temp_max": round(float(tmax_list[0])),
+            "temp_min": round(float(tmin_list[0])),
             "rain_prob": int(round(float(rain_list[0] or 0))),
         }
     except Exception:
@@ -83,8 +95,8 @@ def _fetch_aqi(lat: float, lon: float, timeout: int = 8) -> int | None:
 
 
 def fetch_weather_and_aqi(
-    lat: float = 28.4744,
-    lon: float = 77.5040,
+    lat: float = 28.6139,
+    lon: float = 77.2090,
     timeout: int = 8,
 ) -> dict[str, Any] | None:
     """Fetch weather forecast and US AQI concurrently for (lat, lon)."""

@@ -1,13 +1,22 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from src.fetchers import fetch_local_news, fetch_shared_sources, filter_hackathons_for_place
+from src.fetchers import (
+    enrich_og_descriptions,
+    fetch_local_news,
+    fetch_shared_sources,
+    filter_hackathons_for_place,
+)
 from src.ranking import prepare_candidates
 from src.state import (
+    MAX_INTEREST_LENGTH,
+    MAX_INTERESTS_COUNT,
+    MAX_NAME_LENGTH,
+    get_max_users,
     get_system_status,
     get_user,
     merge_and_save_user,
@@ -45,15 +54,12 @@ def build_user_briefing(
     user: dict[str, Any],
     shared_data: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any], list[str], dict[str, bool]]:
-    """Build a personalised briefing for one user.
-
-    Returns (html_message, groq_status, seen_keys_used, combined_source_status).
-    """
+    """Build a personalised briefing for one user."""
     shared = shared_data if shared_data is not None else fetch_shared_sources(timeout=8)
-    place = str(user.get("place", "Greater Noida"))
+    place = str(user.get("place", "New Delhi"))
     interests = list(user.get("interests") or ["tech", "AI", "hackathons", "internships"])
-    lat = float(user.get("lat", 28.4744))
-    lon = float(user.get("lon", 77.5040))
+    lat = float(user.get("lat", 28.6139))
+    lon = float(user.get("lon", 77.2090))
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_local = pool.submit(fetch_local_news, place, interests, 8)
@@ -63,6 +69,7 @@ def build_user_briefing(
 
     hackathons = filter_hackathons_for_place(shared.get("hackathons", []), place)
     candidates = prepare_candidates(shared.get("tech", []), hackathons + local_news, user)
+    enrich_og_descriptions(candidates.get("tech", []), max_items=10, timeout=3)
 
     summary_data, groq_status = summarize_briefing(candidates, user)
     html_msg = format_briefing_message(summary_data, user, weather=weather)
@@ -128,8 +135,12 @@ def _handle_today_request(chat_id: str, user: dict[str, Any]) -> None:
 
 
 def handle_message(message: dict[str, Any]) -> None:
-    """Process a single incoming Telegram message update."""
-    chat_id = str((message.get("chat") or {}).get("id", "")).strip()
+    """Process a single incoming private Telegram message update."""
+    chat = message.get("chat") or {}
+    if chat.get("type") != "private":
+        return
+
+    chat_id = str(chat.get("id", "")).strip()
     text = str(message.get("text") or "").strip()
     if not chat_id or not text:
         return
@@ -163,7 +174,7 @@ def handle_message(message: dict[str, Any]) -> None:
         if status == "max_users_reached":
             send_telegram_message(
                 chat_id,
-                "Sorry, this bot has reached its maximum capacity (3 users).",
+                f"Sorry, this bot has reached its maximum capacity ({get_max_users()} users).",
                 parse_mode=None,
             )
             return
@@ -187,43 +198,50 @@ def handle_message(message: dict[str, Any]) -> None:
     if user is None:
         return
 
-    # 3. Handle persistent reply-keyboard button
+    # 3. Persistent reply-keyboard button
     if text == TODAY_BUTTON_TEXT:
         _handle_today_request(chat_id, user)
         return
 
-    # 4. Step-by-step onboarding if pending_step is active and input isn't a slash command
+    # 4. Step-by-step onboarding
     pending = user.get("pending_step")
     if pending and not text.startswith("/"):
         if pending == "name":
-            merge_and_save_user(chat_id, {"name": text, "pending_step": "place"})
+            clean_name = text.strip()[:MAX_NAME_LENGTH]
+            merge_and_save_user(chat_id, {"name": clean_name, "pending_step": "place", "last_brief": None})
             send_telegram_message(
                 chat_id,
-                f"Nice to meet you, <b>{escape_html(text)}</b>! Which city/place are you in? (e.g. Greater Noida, Delhi, Bengaluru)",
+                f"Nice to meet you, <b>{escape_html(clean_name)}</b>! Which city/place are you in? (e.g. Pune, Delhi, Bengaluru)",
             )
             return
         if pending == "place":
             geo = geocode_place(text)
-            if geo:
-                lat, lon, resolved = geo
-                merge_and_save_user(
+            if not geo:
+                send_telegram_message(
                     chat_id,
-                    {"place": resolved, "lat": lat, "lon": lon, "pending_step": "interests"},
+                    "Couldn't find that place. Please enter a valid city name (e.g. Pune, Delhi, Bengaluru):",
+                    parse_mode=None,
                 )
-                place_msg = f"📍 Place set to <b>{escape_html(resolved)}</b>."
-            else:
-                merge_and_save_user(chat_id, {"place": text, "pending_step": "interests"})
-                place_msg = f"📍 Place set to <b>{escape_html(text)}</b>."
+                return
+            lat, lon, resolved = geo
+            merge_and_save_user(
+                chat_id,
+                {"place": resolved, "lat": lat, "lon": lon, "pending_step": "interests", "last_brief": None},
+            )
             send_telegram_message(
                 chat_id,
-                f"{place_msg}\nWhat are your tech interests? (comma-separated, e.g. AI, hackathons, internships)",
+                f"📍 Place set to <b>{escape_html(resolved)}</b>.\nWhat are your tech interests? (comma-separated, e.g. AI, hackathons, internships)",
             )
             return
         if pending == "interests":
-            interests = [x.strip() for x in text.split(",") if x.strip()]
+            interests = [
+                x.strip()[:MAX_INTEREST_LENGTH]
+                for x in text.split(",")
+                if x.strip()
+            ][:MAX_INTERESTS_COUNT]
             updated, _ = merge_and_save_user(
                 chat_id,
-                {"interests": interests or user["interests"], "pending_step": None},
+                {"interests": interests or user["interests"], "pending_step": None, "last_brief": None},
             )
             send_telegram_message(
                 chat_id,
@@ -247,7 +265,9 @@ def handle_message(message: dict[str, Any]) -> None:
         if not arg:
             send_telegram_message(chat_id, "Usage: /name <your name>")
             return
-        updated, _ = merge_and_save_user(chat_id, {"name": arg, "pending_step": None})
+        updated, _ = merge_and_save_user(
+            chat_id, {"name": arg[:MAX_NAME_LENGTH], "pending_step": None, "last_brief": None}
+        )
         send_telegram_message(chat_id, f"✅ Name updated to <b>{escape_html(updated['name'])}</b>.")
         return
 
@@ -256,29 +276,36 @@ def handle_message(message: dict[str, Any]) -> None:
             send_telegram_message(chat_id, "Usage: /place <city or area>")
             return
         geo = geocode_place(arg)
-        if geo:
-            lat, lon, resolved = geo
-            updated, _ = merge_and_save_user(
-                chat_id, {"place": resolved, "lat": lat, "lon": lon, "pending_step": None}
-            )
+        if not geo:
             send_telegram_message(
                 chat_id,
-                f"✅ Place updated to <b>{escape_html(updated['place'])}</b> ({lat:.2f}, {lon:.2f}).",
+                "Couldn't find that place. Please try a clearer city name (e.g. /place Pune).",
+                parse_mode=None,
             )
-        else:
-            updated, _ = merge_and_save_user(chat_id, {"place": arg, "pending_step": None})
-            send_telegram_message(
-                chat_id,
-                f"✅ Place updated to <b>{escape_html(updated['place'])}</b> (geocoding unavailable, kept previous coordinates).",
-            )
+            return
+        lat, lon, resolved = geo
+        updated, _ = merge_and_save_user(
+            chat_id,
+            {"place": resolved, "lat": lat, "lon": lon, "pending_step": None, "last_brief": None},
+        )
+        send_telegram_message(
+            chat_id,
+            f"✅ Place updated to <b>{escape_html(updated['place'])}</b> ({lat:.2f}, {lon:.2f}).",
+        )
         return
 
     if cmd == "/interests":
-        items = [x.strip() for x in arg.split(",") if x.strip()]
+        items = [
+            x.strip()[:MAX_INTEREST_LENGTH]
+            for x in arg.split(",")
+            if x.strip()
+        ][:MAX_INTERESTS_COUNT]
         if not items:
             send_telegram_message(chat_id, "Usage: /interests AI, web3, internships, hackathons")
             return
-        updated, _ = merge_and_save_user(chat_id, {"interests": items, "pending_step": None})
+        updated, _ = merge_and_save_user(
+            chat_id, {"interests": items, "pending_step": None, "last_brief": None}
+        )
         send_telegram_message(
             chat_id,
             f"✅ Interests updated: {escape_html(', '.join(updated['interests']))}",
@@ -290,7 +317,7 @@ def handle_message(message: dict[str, Any]) -> None:
         if tone not in ("concise", "detailed"):
             send_telegram_message(chat_id, "Usage: /tone concise OR /tone detailed")
             return
-        updated, _ = merge_and_save_user(chat_id, {"tone": tone})
+        updated, _ = merge_and_save_user(chat_id, {"tone": tone, "last_brief": None})
         send_telegram_message(chat_id, f"✅ Tone set to <b>{escape_html(updated['tone'])}</b>.")
         return
 
@@ -299,7 +326,7 @@ def handle_message(message: dict[str, Any]) -> None:
         if mode not in ("morning", "ondemand", "both"):
             send_telegram_message(chat_id, "Usage: /mode morning | ondemand | both")
             return
-        updated, _ = merge_and_save_user(chat_id, {"mode": mode})
+        updated, _ = merge_and_save_user(chat_id, {"mode": mode, "last_brief": None})
         send_telegram_message(chat_id, f"✅ Mode set to <b>{escape_html(updated['mode'])}</b>.")
         return
 

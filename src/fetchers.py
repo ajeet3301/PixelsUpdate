@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import calendar
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
 import html
 import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote_plus
 
@@ -48,16 +48,16 @@ NOISE_KEYWORDS = (
 )
 
 
-def _is_noise_title(title: str) -> bool:
-    low = title.lower()
-    return any(kw in low for kw in NOISE_KEYWORDS)
-
-
 def _clean_text(text: str) -> str:
     """Strip HTML tags, unescape HTML entities, and collapse whitespace."""
     no_tags = re.sub(r"<[^>]+>", " ", text or "")
     unescaped = html.unescape(no_tags).replace("\xa0", " ")
     return re.sub(r"\s+", " ", unescaped).strip()
+
+
+def _is_noise_title(title: str) -> bool:
+    low = title.lower()
+    return any(kw in low for kw in NOISE_KEYWORDS)
 
 
 def _parse_entry_datetime(entry: Any) -> datetime | None:
@@ -66,7 +66,7 @@ def _parse_entry_datetime(entry: Any) -> datetime | None:
         return None
     try:
         timestamp = calendar.timegm(parsed_struct)
-        return datetime.fromtimestamp(timestamp, tz=timezone.utc)
+        return datetime.fromtimestamp(timestamp, tz=UTC)
     except Exception:
         return None
 
@@ -110,6 +110,7 @@ def fetch_google_news_tech(timeout: int = 8) -> tuple[list[dict[str, Any]], bool
                     "source": "Google News Tech",
                     "published": published,
                     "snippet": snippet,
+                    "_needs_og": True,
                 }
             )
         return items, True
@@ -134,21 +135,28 @@ def _fetch_hn_item(item_id: int, timeout: int = 8) -> dict[str, Any] | None:
             return None
         points = int(data.get("score") or 0)
         comments = int(data.get("descendants") or 0)
+        ts = data.get("time")
+        published = (
+            datetime.fromtimestamp(int(ts), tz=UTC).isoformat()
+            if isinstance(ts, (int, float))
+            else ""
+        )
         return {
             "title": title,
             "url": url,
             "source": "Hacker News",
-            "published": "",
+            "published": published,
             "points": points,
             "comments": comments,
             "snippet": f"{points} points, {comments} comments on Hacker News",
+            "_needs_og": bool(data.get("url")),
         }
     except Exception:
         return None
 
 
 def fetch_hacker_news(limit: int = 15, timeout: int = 8) -> tuple[list[dict[str, Any]], bool]:
-    """Fetch top stories from Hacker News Firebase API, keeping points."""
+    """Fetch top stories from Hacker News Firebase API, keeping points and timestamps."""
     try:
         resp = requests.get(
             HN_TOP_STORIES_URL,
@@ -215,7 +223,7 @@ def fetch_hf_daily_papers(limit: int = 10, timeout: int = 8) -> tuple[list[dict[
 
 def build_local_query(place: str, interests: list[str]) -> str:
     """Build a Google News search query from the user's place and interests."""
-    place_clean = (place or "Greater Noida").strip()
+    place_clean = (place or "New Delhi").strip()
     if "delhi" in place_clean.lower() and "ncr" in place_clean.lower():
         location_clause = f'("{place_clean}")'
     else:
@@ -254,7 +262,7 @@ def fetch_local_news(
         resp.raise_for_status()
         feed = feedparser.parse(resp.content)
 
-        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+        cutoff = datetime.now(UTC) - timedelta(days=7)
         items: list[dict[str, Any]] = []
         for entry in feed.entries[:20]:
             published_dt = _parse_entry_datetime(entry)
@@ -272,7 +280,7 @@ def fetch_local_news(
                         "url": link,
                         "source": "Local Tech News",
                         "published": published,
-                        "snippet": summary[:280],
+                        "snippet": summary[:240],
                     }
                 )
         return items, True
@@ -305,6 +313,7 @@ def fetch_unstop_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], boo
                 continue
 
             mode = str(row.get("region") or "").strip().lower() or "online"
+            city = str(row.get("city") or "").strip()
             org_name = ""
             if isinstance(row.get("organisation"), dict):
                 org_name = str(row["organisation"].get("name") or "").strip()
@@ -316,6 +325,8 @@ def fetch_unstop_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], boo
                 prize = str(prizes[0]["cash"])
 
             parts = [f"Mode: {mode}"]
+            if city:
+                parts.append(f"City: {city}")
             if deadline:
                 parts.append(f"Deadline: {deadline}")
             if org_name:
@@ -331,8 +342,8 @@ def fetch_unstop_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], boo
                     "published": str(row.get("updated_at") or ""),
                     "deadline": deadline,
                     "mode": mode,
+                    "city": city,
                     "prize": prize,
-                    "location_text": f"{title} {org_name}".lower(),
                     "snippet": " · ".join(parts),
                 }
             )
@@ -385,8 +396,8 @@ def fetch_devfolio_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], b
                     "published": str(src.get("starts_at") or ""),
                     "deadline": deadline,
                     "mode": mode,
+                    "city": f"{city} {state}".strip(),
                     "prize": "",
-                    "location_text": f"{city} {state}".lower(),
                     "snippet": " · ".join(parts),
                 }
             )
@@ -396,20 +407,62 @@ def fetch_devfolio_hackathons(timeout: int = 8) -> tuple[list[dict[str, Any]], b
 
 
 def filter_hackathons_for_place(items: list[dict[str, Any]], place: str) -> list[dict[str, Any]]:
-    """Keep pure online hackathons plus ones near user's place or Delhi NCR."""
+    """Keep pure online/virtual hackathons plus ones matching whole words in the city field."""
     place_tokens = [p.strip().lower() for p in re.split(r"[,&/]+", place or "") if p.strip()]
     allowed_cities = set(NCR_KEYWORDS) | set(place_tokens)
     kept: list[dict[str, Any]] = []
+
     for item in items:
-        mode = str(item.get("mode", "")).lower()
-        loc_text = str(item.get("location_text", "")).lower()
-        combined = f"{mode} {loc_text}"
-        if any(city in combined for city in allowed_cities):
-            kept.append(item)
-            continue
+        mode = str(item.get("mode", "")).strip().lower()
+        city_field = str(item.get("city", "")).strip().lower()
         if mode in ("online", "virtual"):
             kept.append(item)
+            continue
+        if city_field and any(
+            re.search(rf"\b{re.escape(city_kw)}\b", city_field) for city_kw in allowed_cities
+        ):
+            kept.append(item)
     return kept
+
+
+def _fetch_og_description(url: str, timeout: int = 3) -> str | None:
+    try:
+        resp = requests.get(
+            url,
+            headers={"User-Agent": USER_AGENT},
+            timeout=timeout,
+            allow_redirects=True,
+        )
+        if resp.status_code != 200:
+            return None
+        head_html = resp.text[:16000]
+        for pattern in (
+            r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\']([^"\']+)["\']',
+            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:description["\']',
+            r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)["\']',
+        ):
+            m = re.search(pattern, head_html, flags=re.IGNORECASE)
+            if m:
+                desc = _clean_text(m.group(1))
+                if len(desc) >= 25:
+                    return desc[:240]
+        return None
+    except Exception:
+        return None
+
+
+def enrich_og_descriptions(items: list[dict[str, Any]], max_items: int = 10, timeout: int = 3) -> None:
+    """Concurrently fetch og:description for top candidates lacking rich snippets."""
+    targets = [x for x in items[:max_items] if x.get("_needs_og") and x.get("url")]
+    if not targets:
+        return
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda x: _fetch_og_description(x["url"], timeout=timeout), targets))
+
+    for item, desc in zip(targets, results):
+        if desc:
+            item["snippet"] = desc
 
 
 def fetch_shared_sources(timeout: int = 8) -> dict[str, Any]:
