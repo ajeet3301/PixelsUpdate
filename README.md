@@ -73,3 +73,8 @@ ruff check .
 pytest -v
 python main.py --dry-run
 ```
+
+## Contributors
+- [@ajeet3301](https://github.com/ajeet3301) — Creator & Maintainer
+- Claude (`noreply@anthropic.com`) — AI Contributor
+
